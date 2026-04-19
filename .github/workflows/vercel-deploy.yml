@@ -1,0 +1,94 @@
+name: Vercel deploy (reusable)
+
+# Reusable workflow that deploys a repository to Vercel via the Vercel CLI.
+#
+# Callers should pass `secrets: inherit` so this workflow can read
+# VERCEL_TOKEN, VERCEL_ORG_ID, and VERCEL_PROJECT_ID from the caller's repo
+# (or org, when supported).
+#
+# The verify job is opt-in: only runs when both `verify-install` and
+# `verify-command` are provided. When skipped, the deploy job still runs.
+#
+# Example caller:
+#
+#   jobs:
+#     deploy:
+#       uses: TITADE-Co/.github/.github/workflows/vercel-deploy.yml@main
+#       with:
+#         node-version: '22'
+#         verify-install: 'npm ci --no-audit --no-fund'
+#         verify-command: 'npm run check'
+#       secrets: inherit
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: 'Node.js major version to use for verify + CLI install.'
+        type: string
+        default: '20'
+      verify-working-directory:
+        description: 'Directory (relative to repo root) where verify-install and verify-command run.'
+        type: string
+        default: '.'
+      verify-install:
+        description: 'Install command to run before verify-command. Empty string = skip verify entirely.'
+        type: string
+        default: ''
+      verify-command:
+        description: 'Verify command (typecheck/lint/build) to run. Empty string = skip verify entirely.'
+        type: string
+        default: ''
+
+jobs:
+  verify:
+    name: Verify
+    if: ${{ inputs.verify-install != '' && inputs.verify-command != '' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.verify-working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install dependencies
+        run: ${{ inputs.verify-install }}
+
+      - name: Verify
+        run: ${{ inputs.verify-command }}
+
+  deploy:
+    name: Deploy
+    needs: [verify]
+    # Run deploy if verify passed, OR if verify was skipped (opt-in gate).
+    # Don't run if verify failed or was cancelled.
+    if: ${{ always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel@latest
+
+      - name: Deploy to Vercel (production)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: vercel --token=${{ secrets.VERCEL_TOKEN }} --prod --yes
+
+      - name: Deploy to Vercel (preview)
+        if: github.event_name == 'pull_request'
+        run: vercel --token=${{ secrets.VERCEL_TOKEN }} --yes
